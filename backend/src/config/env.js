@@ -12,12 +12,17 @@ const nodeEnv = String(process.env.NODE_ENV ?? 'development').trim().toLowerCase
 const isProduction = nodeEnv === 'production';
 const isVercel = Boolean(process.env.VERCEL);
 
-const dbHost = String(process.env.DB_HOST || 'localhost').trim();
-const dbUser = String(process.env.DB_USER || 'root').trim();
-const rawDbName = String(process.env.DB_NAME || 'ocorrencia_online01').trim();
-const dbName = /^[A-Za-z0-9_]+$/.test(rawDbName) ? rawDbName : 'ocorrencia_online01';
-const dbPort = readPort('DB_PORT', process.env.DB_PORT ?? '3306', 3306);
-const apiPort = readPort('PORT', process.env.PORT ?? '3000', 3000);
+function stripQuotes(val) {
+  return String(val ?? '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+}
+
+const dbHost = stripQuotes(process.env.DB_HOST || 'localhost');
+const dbUser = stripQuotes(process.env.DB_USER || process.env.DB_USERNAME || 'root');
+const dbPassword = stripQuotes(process.env.DB_PASSWORD ?? '');
+const rawDbName = stripQuotes(process.env.DB_NAME || process.env.DB_DATABASE || 'ocorrencia_online');
+const dbName = /^[A-Za-z0-9_]+$/.test(rawDbName) ? rawDbName : 'ocorrencia_online';
+const dbPort = readPort('DB_PORT', stripQuotes(process.env.DB_PORT ?? '3306'), 3306);
+const apiPort = readPort('PORT', stripQuotes(process.env.PORT ?? '3000'), 3000);
 
 const defaultVercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '';
 const fallbackFrontendUrl = defaultVercelHost ? `https://${defaultVercelHost}` : 'http://localhost:4200';
@@ -78,7 +83,7 @@ export const env = {
     host: dbHost,
     port: dbPort,
     user: dbUser,
-    password: process.env.DB_PASSWORD ?? '',
+    password: dbPassword,
     database: dbName,
     ...(dbSsl ? { ssl: dbSsl } : {})
   },

@@ -323,6 +323,29 @@ async function seedInitialDataIfEmpty() {
   }
 }
 
+async function ensureDatabaseExists() {
+  const { database, ...baseConfig } = env.db;
+  if (!database || !/^[A-Za-z0-9_]+$/.test(database)) return;
+  let conn;
+  try {
+    conn = await mysql.createConnection({
+      ...baseConfig,
+      connectTimeout: 4000
+    });
+    await conn.query(
+      `CREATE DATABASE IF NOT EXISTS \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+    );
+  } catch {
+    // Ignora caso o usuário não tenha permissão global de CREATE DATABASE e o banco já exista
+  } finally {
+    if (conn) {
+      try {
+        await conn.end();
+      } catch {}
+    }
+  }
+}
+
 export async function ensureRuntimeSchema() {
   if (useMemoryFallback || !mysqlPool) {
     useMemoryFallback = true;
@@ -332,6 +355,16 @@ export async function ensureRuntimeSchema() {
   if (!runtimeSchemaPromise) {
     runtimeSchemaPromise = (async () => {
       try {
+        try {
+          await mysqlPool.query('SELECT 1');
+        } catch (firstErr) {
+          if (firstErr?.code === 'ER_BAD_DB_ERROR' || firstErr?.errno === 1049) {
+            await ensureDatabaseExists();
+          } else {
+            throw firstErr;
+          }
+        }
+
         for (const statement of SCHEMA_STATEMENTS) {
           await mysqlPool.query(statement);
         }
