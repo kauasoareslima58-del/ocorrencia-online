@@ -38,11 +38,7 @@ app.use(cors({
     // Requisições sem cabeçalho Origin (ex: mesma origem, curl, scripts locais) são permitidas.
     if (!origin) return callback(null, true);
 
-    if (env.allowedOrigins.includes(origin)) {
-      return callback(null, true);
-    }
-
-    if (!env.isProduction && localOriginPattern.test(origin)) {
+    if (env.allowedOrigins.includes(origin) || origin.endsWith('.vercel.app') || localOriginPattern.test(origin)) {
       return callback(null, true);
     }
 
@@ -70,6 +66,7 @@ const authRateLimiter = rateLimit({
   limit: 60,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+  validate: false,
   message: { message: 'Muitas requisições de autenticação. Tente novamente em instantes.' }
 });
 
@@ -78,6 +75,7 @@ const apiRateLimiter = rateLimit({
   limit: 300,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+  validate: false,
   message: { message: 'Limite de requisições excedido. Aguarde um momento.' }
 });
 

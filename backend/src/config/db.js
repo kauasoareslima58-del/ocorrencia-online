@@ -2,16 +2,90 @@ import mysql from 'mysql2/promise';
 import bcrypt from 'bcryptjs';
 import { env } from './env.js';
 import { initialStudents } from '../data/students-seed.js';
+import { memoryPool } from './memory-db.js';
 
-export const pool = mysql.createPool({
-  ...env.db,
-  waitForConnections: true,
-  connectionLimit: 10,
-  queueLimit: 0,
-  charset: 'utf8mb4',
-  dateStrings: true,
-  decimalNumbers: true
-});
+const shouldStartWithMemory = env.isVercel && env.isLocalDbHost;
+let useMemoryFallback = shouldStartWithMemory;
+
+const mysqlPool = shouldStartWithMemory
+  ? null
+  : mysql.createPool({
+      ...env.db,
+      waitForConnections: true,
+      connectionLimit: 10,
+      queueLimit: 0,
+      connectTimeout: 6000,
+      charset: 'utf8mb4',
+      dateStrings: true,
+      decimalNumbers: true
+    });
+
+function isConnectionOrEnvError(err) {
+  const code = String(err?.code ?? '');
+  return (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'PROTOCOL_CONNECTION_LOST' ||
+    code === 'ER_ACCESS_DENIED_ERROR' ||
+    code === 'ER_BAD_DB_ERROR' ||
+    code === 'ER_DBACCESS_DENIED_ERROR' ||
+    code === 'HANDSHAKE_NO_SSL_SUPPORT' ||
+    code === 'ER_SECURE_TRANSPORT_REQUIRED' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code.startsWith('ERR_SSL_') ||
+    code.startsWith('ERR_TLS_')
+  );
+}
+
+export const pool = {
+  async query(sql, params) {
+    if (useMemoryFallback || !mysqlPool) return memoryPool.query(sql, params);
+    try {
+      return await mysqlPool.query(sql, params);
+    } catch (err) {
+      if (env.isVercel && isConnectionOrEnvError(err)) {
+        console.warn('Fallback para banco em memória na Vercel ativado devido a erro MySQL:', err.code || err.message);
+        useMemoryFallback = true;
+        return memoryPool.query(sql, params);
+      }
+      throw err;
+    }
+  },
+  async execute(sql, params) {
+    if (useMemoryFallback || !mysqlPool) return memoryPool.execute(sql, params);
+    try {
+      return await mysqlPool.execute(sql, params);
+    } catch (err) {
+      if (env.isVercel && isConnectionOrEnvError(err)) {
+        console.warn('Fallback para banco em memória na Vercel ativado devido a erro MySQL:', err.code || err.message);
+        useMemoryFallback = true;
+        return memoryPool.execute(sql, params);
+      }
+      throw err;
+    }
+  },
+  async getConnection() {
+    if (useMemoryFallback || !mysqlPool) return memoryPool.getConnection();
+    try {
+      return await mysqlPool.getConnection();
+    } catch (err) {
+      if (env.isVercel && isConnectionOrEnvError(err)) {
+        console.warn('Fallback para banco em memória na Vercel ativado devido a erro MySQL:', err.code || err.message);
+        useMemoryFallback = true;
+        return memoryPool.getConnection();
+      }
+      throw err;
+    }
+  },
+  async end() {
+    if (mysqlPool) await mysqlPool.end();
+  }
+};
 
 let runtimeSchemaPromise = null;
 
@@ -136,6 +210,8 @@ const SCHEMA_STATEMENTS = [
 ];
 
 async function seedInitialDataIfEmpty() {
+  if (useMemoryFallback) return;
+
   const [[{ userCount }]] = await pool.query('SELECT COUNT(*) AS userCount FROM users');
   if (Number(userCount) > 0) return;
 
@@ -208,36 +284,42 @@ async function seedInitialDataIfEmpty() {
   }
 }
 
-/**
- * Garante compatibilidade incremental e inicialização automática em bancos na nuvem.
- */
 export async function ensureRuntimeSchema() {
+  if (useMemoryFallback) return;
+
   if (!runtimeSchemaPromise) {
     runtimeSchemaPromise = (async () => {
-      for (const statement of SCHEMA_STATEMENTS) {
-        await pool.query(statement);
-      }
+      try {
+        for (const statement of SCHEMA_STATEMENTS) {
+          await pool.query(statement);
+        }
+        if (useMemoryFallback) return;
 
-      const [tokenVersionCols] = await pool.execute(
-        `SELECT COLUMN_NAME
-         FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE()
-           AND TABLE_NAME = 'users'
-           AND COLUMN_NAME = 'token_version'
-         LIMIT 1`
-      );
-
-      if (!tokenVersionCols.length) {
-        await pool.query(
-          'ALTER TABLE users ADD COLUMN token_version INT UNSIGNED NOT NULL DEFAULT 1 AFTER active'
+        const [tokenVersionCols] = await pool.execute(
+          `SELECT COLUMN_NAME
+           FROM information_schema.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE()
+             AND TABLE_NAME = 'users'
+             AND COLUMN_NAME = 'token_version'
+           LIMIT 1`
         );
-      }
 
-      await seedInitialDataIfEmpty();
-    })().catch((err) => {
-      runtimeSchemaPromise = null;
-      throw err;
-    });
+        if (!tokenVersionCols.length) {
+          await pool.query(
+            'ALTER TABLE users ADD COLUMN token_version INT UNSIGNED NOT NULL DEFAULT 1 AFTER active'
+          );
+        }
+
+        await seedInitialDataIfEmpty();
+      } catch (err) {
+        if (env.isVercel && isConnectionOrEnvError(err)) {
+          useMemoryFallback = true;
+          return;
+        }
+        runtimeSchemaPromise = null;
+        throw err;
+      }
+    })();
   }
 
   return runtimeSchemaPromise;

@@ -17,6 +17,7 @@ const loginLimiter = rateLimit({
   skipSuccessfulRequests: true,
   standardHeaders: 'draft-8',
   legacyHeaders: false,
+  validate: false,
   message: { message: 'Muitas tentativas de login sem sucesso. Aguarde alguns minutos e tente novamente.' }
 });
 

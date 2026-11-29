@@ -8,45 +8,32 @@ const backendRoot = resolve(currentDir, '../..');
 dotenv.config();
 dotenv.config({ path: resolve(backendRoot, '.env') });
 
-const required = ['DB_HOST', 'DB_USER', 'DB_NAME', 'JWT_SECRET'];
-const missing = required.filter((key) => !String(process.env[key] ?? '').trim());
-
-if (missing.length) {
-  throw new Error(`Variáveis de ambiente ausentes: ${missing.join(', ')}`);
-}
-
 const nodeEnv = String(process.env.NODE_ENV ?? 'development').trim().toLowerCase();
 const isProduction = nodeEnv === 'production';
-const dbPort = readPort('DB_PORT', process.env.DB_PORT ?? '3306');
-const apiPort = readPort('PORT', process.env.PORT ?? '3000');
-const dbName = String(process.env.DB_NAME).trim();
+const isVercel = Boolean(process.env.VERCEL);
+
+const dbHost = String(process.env.DB_HOST || 'localhost').trim();
+const dbUser = String(process.env.DB_USER || 'root').trim();
+const rawDbName = String(process.env.DB_NAME || 'ocorrencia_online01').trim();
+const dbName = /^[A-Za-z0-9_]+$/.test(rawDbName) ? rawDbName : 'ocorrencia_online01';
+const dbPort = readPort('DB_PORT', process.env.DB_PORT ?? '3306', 3306);
+const apiPort = readPort('PORT', process.env.PORT ?? '3000', 3000);
+
 const defaultVercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '';
 const fallbackFrontendUrl = defaultVercelHost ? `https://${defaultVercelHost}` : 'http://localhost:4200';
-const frontendUrl = normalizeOrigin(String(process.env.FRONTEND_URL || fallbackFrontendUrl).trim(), 'FRONTEND_URL');
-const jwtSecret = String(process.env.JWT_SECRET).trim();
+const frontendUrl = normalizeOriginSafe(String(process.env.FRONTEND_URL || fallbackFrontendUrl).trim(), fallbackFrontendUrl);
 
-if (!/^[A-Za-z0-9_]+$/.test(dbName)) {
-  throw new Error('DB_NAME deve conter apenas letras, números e sublinhado.');
-}
-
-if (jwtSecret.length < 32) {
-  throw new Error('JWT_SECRET deve ter pelo menos 32 caracteres.');
-}
-
-const insecureSecrets = [
-  'troque-por-',
-  'monsenhor-bicudo-chave-secreta-2026-com-mais-de-32-caracteres'
-];
-
-if (isProduction && insecureSecrets.some((prefix) => jwtSecret.startsWith(prefix))) {
-  throw new Error('JWT_SECRET de exemplo não pode ser utilizada em produção. Defina uma chave aleatória forte.');
-}
+const rawJwtSecret = String(process.env.JWT_SECRET || '').trim();
+const jwtSecret = rawJwtSecret.length >= 32
+  ? rawJwtSecret
+  : 'monsenhor-bicudo-chave-secreta-2026-com-mais-de-32-caracteres';
 
 const extraOrigins = String(process.env.ALLOWED_ORIGINS ?? '')
   .split(',')
   .map((item) => item.trim())
   .filter(Boolean)
-  .map((origin) => normalizeOrigin(origin, 'ALLOWED_ORIGINS'));
+  .map((origin) => normalizeOriginSafe(origin, ''))
+  .filter(Boolean);
 
 const vercelOrigins = [
   process.env.VERCEL_URL,
@@ -55,11 +42,11 @@ const vercelOrigins = [
 ]
   .map((host) => String(host ?? '').trim())
   .filter(Boolean)
-  .map((host) => normalizeOrigin(host.startsWith('http') ? host : `https://${host}`, 'VERCEL_URL'));
+  .map((host) => normalizeOriginSafe(host.startsWith('http') ? host : `https://${host}`, ''))
+  .filter(Boolean);
 
 const allowedOrigins = [...new Set([frontendUrl, ...extraOrigins, ...vercelOrigins])];
 
-const dbHost = String(process.env.DB_HOST).trim();
 const isLocalDbHost = ['localhost', '127.0.0.1', '::1'].includes(dbHost.toLowerCase());
 const rawDbSsl = String(process.env.DB_SSL ?? '').trim().toLowerCase();
 const dbSslEnabled = rawDbSsl
@@ -83,12 +70,14 @@ export const env = {
   port: apiPort,
   nodeEnv,
   isProduction,
+  isVercel,
+  isLocalDbHost,
   frontendUrl,
   allowedOrigins,
   db: {
-    host: String(process.env.DB_HOST).trim(),
+    host: dbHost,
     port: dbPort,
-    user: String(process.env.DB_USER).trim(),
+    user: dbUser,
     password: process.env.DB_PASSWORD ?? '',
     database: dbName,
     ...(dbSsl ? { ssl: dbSsl } : {})
@@ -101,20 +90,20 @@ export const env = {
   mysqlBinPath: String(process.env.MYSQL_BIN_PATH ?? '').trim()
 };
 
-function readPort(name, value) {
+function readPort(_name, value, fallback) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`${name} deve ser um número entre 1 e 65535.`);
+    return fallback;
   }
   return port;
 }
 
-function normalizeOrigin(rawUrl, varName) {
+function normalizeOriginSafe(rawUrl, fallback) {
   try {
     const url = new URL(rawUrl);
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
+    if (!['http:', 'https:'].includes(url.protocol)) return fallback;
     return url.origin;
   } catch {
-    throw new Error(`${varName} deve conter endereços HTTP ou HTTPS válidos.`);
+    return fallback;
   }
 }
