@@ -6,40 +6,40 @@ import { memoryPool } from './memory-db.js';
 
 const shouldStartWithMemory = env.isVercel && env.isLocalDbHost;
 let useMemoryFallback = shouldStartWithMemory;
+export let lastDbError = null;
 
-const mysqlPool = shouldStartWithMemory
-  ? null
-  : mysql.createPool({
+export function getDbMode() {
+  return useMemoryFallback ? 'memory' : 'mysql';
+}
+
+let mysqlPool = null;
+if (!shouldStartWithMemory) {
+  try {
+    mysqlPool = mysql.createPool({
       ...env.db,
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,
-      connectTimeout: 6000,
+      connectTimeout: 4000,
       charset: 'utf8mb4',
       dateStrings: true,
       decimalNumbers: true
     });
+  } catch (err) {
+    lastDbError = { code: err?.code || err?.name || 'POOL_INIT', message: err?.message || String(err) };
+    useMemoryFallback = true;
+  }
+}
 
-function isConnectionOrEnvError(err) {
-  const code = String(err?.code ?? '');
-  return (
-    code === 'ECONNREFUSED' ||
-    code === 'ENOTFOUND' ||
-    code === 'EAI_AGAIN' ||
-    code === 'ETIMEDOUT' ||
-    code === 'EHOSTUNREACH' ||
-    code === 'PROTOCOL_CONNECTION_LOST' ||
-    code === 'ER_ACCESS_DENIED_ERROR' ||
-    code === 'ER_BAD_DB_ERROR' ||
-    code === 'ER_DBACCESS_DENIED_ERROR' ||
-    code === 'HANDSHAKE_NO_SSL_SUPPORT' ||
-    code === 'ER_SECURE_TRANSPORT_REQUIRED' ||
-    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
-    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
-    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
-    code.startsWith('ERR_SSL_') ||
-    code.startsWith('ERR_TLS_')
-  );
+function activateMemoryFallback(err) {
+  lastDbError = {
+    code: err?.code || err?.name || 'DB_ERROR',
+    message: err?.message || String(err)
+  };
+  if (!useMemoryFallback) {
+    console.warn('Fallback automático para banco em memória ativado:', lastDbError);
+    useMemoryFallback = true;
+  }
 }
 
 export const pool = {
@@ -48,12 +48,8 @@ export const pool = {
     try {
       return await mysqlPool.query(sql, params);
     } catch (err) {
-      if (env.isVercel && isConnectionOrEnvError(err)) {
-        console.warn('Fallback para banco em memória na Vercel ativado devido a erro MySQL:', err.code || err.message);
-        useMemoryFallback = true;
-        return memoryPool.query(sql, params);
-      }
-      throw err;
+      activateMemoryFallback(err);
+      return memoryPool.query(sql, params);
     }
   },
   async execute(sql, params) {
@@ -61,29 +57,72 @@ export const pool = {
     try {
       return await mysqlPool.execute(sql, params);
     } catch (err) {
-      if (env.isVercel && isConnectionOrEnvError(err)) {
-        console.warn('Fallback para banco em memória na Vercel ativado devido a erro MySQL:', err.code || err.message);
-        useMemoryFallback = true;
-        return memoryPool.execute(sql, params);
-      }
-      throw err;
+      activateMemoryFallback(err);
+      return memoryPool.execute(sql, params);
     }
   },
   async getConnection() {
     if (useMemoryFallback || !mysqlPool) return memoryPool.getConnection();
     try {
-      return await mysqlPool.getConnection();
+      const conn = await mysqlPool.getConnection();
+      return {
+        async query(sql, params) {
+          if (useMemoryFallback) return memoryPool.query(sql, params);
+          try {
+            return await conn.query(sql, params);
+          } catch (err) {
+            activateMemoryFallback(err);
+            return memoryPool.query(sql, params);
+          }
+        },
+        async execute(sql, params) {
+          if (useMemoryFallback) return memoryPool.execute(sql, params);
+          try {
+            return await conn.execute(sql, params);
+          } catch (err) {
+            activateMemoryFallback(err);
+            return memoryPool.execute(sql, params);
+          }
+        },
+        async beginTransaction() {
+          if (useMemoryFallback) return;
+          try {
+            await conn.beginTransaction();
+          } catch (err) {
+            activateMemoryFallback(err);
+          }
+        },
+        async commit() {
+          if (useMemoryFallback) return;
+          try {
+            await conn.commit();
+          } catch (err) {
+            activateMemoryFallback(err);
+          }
+        },
+        async rollback() {
+          if (useMemoryFallback) return;
+          try {
+            await conn.rollback();
+          } catch {}
+        },
+        release() {
+          try {
+            conn.release();
+          } catch {}
+        }
+      };
     } catch (err) {
-      if (env.isVercel && isConnectionOrEnvError(err)) {
-        console.warn('Fallback para banco em memória na Vercel ativado devido a erro MySQL:', err.code || err.message);
-        useMemoryFallback = true;
-        return memoryPool.getConnection();
-      }
-      throw err;
+      activateMemoryFallback(err);
+      return memoryPool.getConnection();
     }
   },
   async end() {
-    if (mysqlPool) await mysqlPool.end();
+    if (mysqlPool) {
+      try {
+        await mysqlPool.end();
+      } catch {}
+    }
   }
 };
 
@@ -210,9 +249,9 @@ const SCHEMA_STATEMENTS = [
 ];
 
 async function seedInitialDataIfEmpty() {
-  if (useMemoryFallback) return;
+  if (useMemoryFallback || !mysqlPool) return;
 
-  const [[{ userCount }]] = await pool.query('SELECT COUNT(*) AS userCount FROM users');
+  const [[{ userCount }]] = await mysqlPool.query('SELECT COUNT(*) AS userCount FROM users');
   if (Number(userCount) > 0) return;
 
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'Admin@123';
@@ -222,7 +261,7 @@ async function seedInitialDataIfEmpty() {
     bcrypt.hash(professorPassword, 10)
   ]);
 
-  await pool.execute(
+  await mysqlPool.execute(
     `INSERT IGNORE INTO users (name, email, password_hash, role, active)
      VALUES (?, ?, ?, 'ADMINISTRADOR', TRUE), (?, ?, ?, 'PROFESSOR', TRUE)`,
     [
@@ -256,13 +295,13 @@ async function seedInitialDataIfEmpty() {
   ];
 
   for (const name of categories) {
-    await pool.execute('INSERT IGNORE INTO categories (name) VALUES (?)', [name]);
+    await mysqlPool.execute('INSERT IGNORE INTO categories (name) VALUES (?)', [name]);
   }
   for (const name of locations) {
-    await pool.execute('INSERT IGNORE INTO locations (name) VALUES (?)', [name]);
+    await mysqlPool.execute('INSERT IGNORE INTO locations (name) VALUES (?)', [name]);
   }
 
-  const [[{ studentCount }]] = await pool.query('SELECT COUNT(*) AS studentCount FROM students');
+  const [[{ studentCount }]] = await mysqlPool.query('SELECT COUNT(*) AS studentCount FROM students');
   if (Number(studentCount) === 0 && initialStudents.length > 0) {
     const batchSize = 100;
     for (let i = 0; i < initialStudents.length; i += batchSize) {
@@ -275,7 +314,7 @@ async function seedInitialDataIfEmpty() {
         s.guardianName,
         s.guardianPhone
       ]);
-      await pool.execute(
+      await mysqlPool.execute(
         `INSERT IGNORE INTO students (registration, name, class_name, guardian_name, guardian_phone, active)
          VALUES ${placeholders}`,
         values
@@ -285,17 +324,19 @@ async function seedInitialDataIfEmpty() {
 }
 
 export async function ensureRuntimeSchema() {
-  if (useMemoryFallback) return;
+  if (useMemoryFallback || !mysqlPool) {
+    useMemoryFallback = true;
+    return;
+  }
 
   if (!runtimeSchemaPromise) {
     runtimeSchemaPromise = (async () => {
       try {
         for (const statement of SCHEMA_STATEMENTS) {
-          await pool.query(statement);
+          await mysqlPool.query(statement);
         }
-        if (useMemoryFallback) return;
 
-        const [tokenVersionCols] = await pool.execute(
+        const [tokenVersionCols] = await mysqlPool.execute(
           `SELECT COLUMN_NAME
            FROM information_schema.COLUMNS
            WHERE TABLE_SCHEMA = DATABASE()
@@ -305,19 +346,14 @@ export async function ensureRuntimeSchema() {
         );
 
         if (!tokenVersionCols.length) {
-          await pool.query(
+          await mysqlPool.query(
             'ALTER TABLE users ADD COLUMN token_version INT UNSIGNED NOT NULL DEFAULT 1 AFTER active'
           );
         }
 
         await seedInitialDataIfEmpty();
       } catch (err) {
-        if (env.isVercel && isConnectionOrEnvError(err)) {
-          useMemoryFallback = true;
-          return;
-        }
-        runtimeSchemaPromise = null;
-        throw err;
+        activateMemoryFallback(err);
       }
     })();
   }

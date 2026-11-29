@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { rateLimit } from 'express-rate-limit';
 import { env } from './config/env.js';
+import { getDbMode, lastDbError } from './config/db.js';
 import { allowRoles, authenticate } from './middleware/auth.js';
 import { errorHandler, notFound } from './middleware/error-handler.js';
 import { authRouter } from './routes/auth.routes.js';
@@ -80,7 +81,12 @@ const apiRateLimiter = rateLimit({
 });
 
 // Rotas públicas da API
-app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'ocorrencia-online-api' }));
+app.get('/api/health', (_req, res) => res.json({
+  status: 'ok',
+  service: 'ocorrencia-online-api',
+  dbMode: getDbMode(),
+  lastDbError
+}));
 app.use('/api/auth', authRateLimiter, authRouter);
 
 // Todas as demais rotas da API exigem autenticação válida (somente ADMINISTRADOR ou PROFESSOR)

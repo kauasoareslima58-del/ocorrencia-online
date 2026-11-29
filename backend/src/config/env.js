@@ -60,10 +60,10 @@ const dbSslRejectUnauthorized = rawRejectUnauthorized
 
 const dbSsl = dbSslEnabled
   ? {
-      minVersion: 'TLSv1.2',
-      rejectUnauthorized: dbSslRejectUnauthorized,
-      ...(dbSslCaPath ? { ca: readFileSync(resolve(backendRoot, dbSslCaPath), 'utf8') } : {})
-    }
+    minVersion: 'TLSv1.2',
+    rejectUnauthorized: dbSslRejectUnauthorized,
+    ...(dbSslCaPath ? { ca: readFileSync(resolve(backendRoot, dbSslCaPath), 'utf8') } : {})
+  }
   : undefined;
 
 export const env = {
@@ -84,7 +84,7 @@ export const env = {
   },
   dbSslEnabled,
   jwtSecret,
-  jwtExpiresIn: String(process.env.JWT_EXPIRES_IN ?? '8h').trim(),
+  jwtExpiresIn: String(process.env.JWT_EXPIRES_IN || '8h').trim() || '8h',
   jwtIssuer: 'ocorrencia-online',
   jwtAudience: 'ocorrencia-online-web',
   mysqlBinPath: String(process.env.MYSQL_BIN_PATH ?? '').trim()
